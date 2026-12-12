@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes Share</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2230; --muted:#667085; --line:#e3e6ec;
+          --accent:#2457d6; --ok:#157347; --err:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10131a; --card:#181c26; --text:#e8ebf2; --muted:#98a2b3; --line:#2a3040;
+            --accent:#7aa2ff; --ok:#4cc38a; --err:#ff8a80; } }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px }
+  h1 { font-size:22px; margin:0 0 4px } .sub { color:var(--muted); margin:0 0 20px }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px;
+            padding:16px; margin-bottom:18px }
+  h2 { font-size:16px; margin:0 0 12px }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px;
+          background:var(--bg); color:var(--text); font:inherit }
+  button { padding:8px 14px; border:0; border-radius:6px; background:var(--accent);
+           color:#fff; font:inherit; cursor:pointer }
+  button.alt { background:transparent; color:var(--accent); border:1px solid var(--accent) }
+  button:disabled { opacity:.5; cursor:default }
+  .row { display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin-top:12px }
+  .msg { margin-top:10px; font-size:13px; min-height:18px }
+  .ok { color:var(--ok) } .err { color:var(--err) }
+  .note { display:flex; justify-content:space-between; gap:12px; align-items:center;
+          padding:12px 0; border-top:1px solid var(--line) }
+  .note:first-of-type { border-top:0 }
+  .meta { color:var(--muted); font-size:13px }
+  .tag { display:inline-block; background:var(--bg); border:1px solid var(--line);
+         border-radius:99px; padding:0 8px; font-size:12px; margin:4px 4px 0 0; cursor:pointer }
+  .note > div:first-child { min-width:0 }
+</style>
+</head>
+<body>
+<main>
+  <h1>Notes Share</h1>
+  <p class="sub">Upload PDF notes, search by subject or tag, download in one click.</p>
+
+  <section>
+    <h2>Upload notes</h2>
+    <div class="grid">
+      <div><label for="title">Title</label><input id="title" placeholder="DBMS Unit 1 - Normalization"></div>
+      <div><label for="subject">Subject</label><input id="subject" placeholder="DBMS"></div>
+      <div><label for="uploader">Your name</label><input id="uploader"></div>
+      <div><label for="tags">Tags (comma separated)</label><input id="tags" placeholder="sql, unit1"></div>
+    </div>
+    <div class="row">
+      <div><label for="file">PDF file (max 10 MB)</label><input id="file" type="file" accept="application/pdf"></div>
+      <button id="upBtn">Upload</button>
+    </div>
+    <div id="upMsg" class="msg" role="status"></div>
+  </section>
+
+  <section>
+    <h2>Find notes</h2>
+    <div class="grid">
+      <div><label for="qSubject">Subject</label><input id="qSubject" placeholder="DBMS"></div>
+      <div><label for="qTag">Tag</label><input id="qTag"></div>
+      <div><label for="q">Keyword</label><input id="q" placeholder="title, uploader..."></div>
+    </div>
+    <div class="row"><button id="searchBtn">Search</button><button id="clearBtn" class="alt">Clear</button></div>
+    <div id="count" class="msg meta"></div>
+    <div id="results"></div>
+  </section>
+</main>
+
+<script>
+// After deploying, paste the ApiUrl from the stack outputs here (no trailing slash).
+const API = "https://YOUR-API-ID.execute-api.YOUR-REGION.amazonaws.com";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtSize = b => b > 1048576 ? (b/1048576).toFixed(1)+" MB" : Math.max(1,Math.round(b/1024))+" KB";
+
+async function api(path, opts) {
+  const r = await fetch(API + path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "Request failed (" + r.status + ")");
+  return data;
+}
+function say(el, text, ok) { el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
+
+$("upBtn").onclick = async () => {
+  const f = $("file").files[0], msg = $("upMsg");
+  const title = $("title").value.trim(), subject = $("subject").value.trim(),
+        uploader = $("uploader").value.trim();
+  if (!f || !title || !subject || !uploader) return say(msg, "Fill title, subject, name and choose a PDF.", false);
+  if (f.type !== "application/pdf") return say(msg, "Only PDF files are allowed.", false);
+  $("upBtn").disabled = true;
+  try {
+    say(msg, "Getting upload link...", true);
+    const j = await api("/upload-url", {method:"POST", headers:{"Content-Type":"application/json"},
+                                         body: JSON.stringify({filename: f.name})});
+    if (f.size > j.maxBytes) throw new Error("File is larger than " + fmtSize(j.maxBytes));
+    say(msg, "Uploading to S3...", true);
+    const fd = new FormData();
+    Object.entries(j.upload.fields).forEach(([k, v]) => fd.append(k, v));
+    fd.append("file", f);                       // file must be the last field
+    const up = await fetch(j.upload.url, {method:"POST", body: fd});
+    if (!up.ok) throw new Error("S3 rejected the upload (" + up.status + ")");
+    await api("/notes", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({noteId:j.noteId, title, subject, uploader, tags:$("tags").value})});
+    say(msg, "Uploaded successfully.", true);
+    $("file").value = ""; $("title").value = ""; $("tags").value = "";
+    search();
+  } catch (e) { say(msg, e.message, false); }
+  $("upBtn").disabled = false;
+};
+
+async function search() {
+  const p = new URLSearchParams();
+  [["subject","qSubject"],["tag","qTag"],["q","q"]].forEach(([k,id]) => { const v=$(id).value.trim(); if (v) p.set(k,v); });
+  try {
+    const d = await api("/notes?" + p);
+    $("count").textContent = d.count + " note" + (d.count === 1 ? "" : "s") + " found";
+    $("results").innerHTML = d.notes.map(n => `
+      <div class="note">
+        <div>
+          <strong>${esc(n.title)}</strong>
+          <div class="meta">${esc(n.subject)} · by ${esc(n.uploader)} · ${fmtSize(n.sizeBytes)} · ${new Date(n.uploadedAt*1000).toLocaleDateString()} · ${n.downloads} downloads</div>
+          <div>${(n.tags||[]).map(t => `<span class="tag" data-tag="${esc(t)}">${esc(t)}</span>`).join("")}</div>
+        </div>
+        <button data-id="${esc(n.noteId)}">Download</button>
+      </div>`).join("");
+  } catch (e) { $("count").textContent = e.message; }
+}
+
+$("results").onclick = async e => {
+  if (e.target.dataset.tag) { $("qTag").value = e.target.dataset.tag; return search(); }
+  if (e.target.dataset.id) {
+    try { const d = await api("/notes/" + e.target.dataset.id + "/download");
+          window.location.href = d.downloadUrl; }
+    catch (err) { $("count").textContent = err.message; }
+  }
+};
+$("searchBtn").onclick = search;
+$("clearBtn").onclick = () => { ["qSubject","qTag","q"].forEach(i => $(i).value = ""); search(); };
+search();
+</script>
+</body>
+</html>

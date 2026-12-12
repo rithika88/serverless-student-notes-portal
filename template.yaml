@@ -1,0 +1,124 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless Student Notes / Resource Sharing Portal
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: Frontend origin for CORS (use your S3 website URL after deploy)
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 10
+    MemorySize: 128
+    CodeUri: backend/
+    Environment:
+      Variables:
+        BUCKET_NAME: !Ref NotesBucket
+        TABLE_NAME: !Ref NotesTable
+        MAX_UPLOAD_MB: '10'
+
+Resources:
+  NotesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, POST]
+            AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedHeaders: ['*']
+            MaxAge: 3000
+
+  NotesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: noteId, AttributeType: S}
+        - {AttributeName: subject, AttributeType: S}
+        - {AttributeName: uploadedAt, AttributeType: N}
+      KeySchema:
+        - {AttributeName: noteId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: subject-index
+          KeySchema:
+            - {AttributeName: subject, KeyType: HASH}
+            - {AttributeName: uploadedAt, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+
+  UploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.get_upload_url
+      Policies:
+        - S3WritePolicy: {BucketName: !Ref NotesBucket}
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /upload-url, Method: POST}
+
+  SaveMetadataFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.save_metadata
+      Policies:
+        - S3ReadPolicy: {BucketName: !Ref NotesBucket}
+        - DynamoDBWritePolicy: {TableName: !Ref NotesTable}
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /notes, Method: POST}
+
+  SearchNotesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.search_notes
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref NotesTable}
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub '${NotesTable.Arn}/index/*'
+      Events:
+        Get:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /notes, Method: GET}
+
+  DownloadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.get_download_url
+      Policies:
+        - S3ReadPolicy: {BucketName: !Ref NotesBucket}
+        - DynamoDBCrudPolicy: {TableName: !Ref NotesTable}
+      Events:
+        Get:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: '/notes/{noteId}/download', Method: GET}
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com'
+  BucketName:
+    Value: !Ref NotesBucket
+  TableName:
+    Value: !Ref NotesTable
